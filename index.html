@@ -42,15 +42,19 @@ const SAY={Ready:'Tap to talk to Jarvis',Listening:'Listening, sir',Thinking:'Wo
 function set(m,t){mode=m;$('state').textContent=t||SAY[m]}
 
 /* ---- the microphone. It is open only while he listens, so he never hears himself ---- */
-let ctx=null,stream=null,node=null,srcNode=null;
+let ctx=null,stream=null,node=null,srcNode=null,watch=0,deaf=0;
+// An iPhone can leave the sound engine asleep, so the microphone looks open but nothing arrives. A new engine cures it.
+function engine(){try{ctx?.close().catch(()=>{})}catch{}ctx=new(window.AudioContext||window.webkitAudioContext)();return ctx}
 const session=t=>{try{if(navigator.audioSession)navigator.audioSession.type=t}catch{}};
-function closeMic(){if(node)node.onaudioprocess=null;try{srcNode?.disconnect();node?.disconnect()}catch{}stream?.getTracks().forEach(t=>t.stop());stream=node=srcNode=null;level=0}
+function closeMic(){clearTimeout(watch);if(node)node.onaudioprocess=null;try{srcNode?.disconnect();node?.disconnect()}catch{}stream?.getTracks().forEach(t=>t.stop());stream=node=srcNode=null;level=0}
 async function listen(note){if(!live)return;const my=++turn;closeMic();session('play-and-record');set('Listening',note);
- let s;try{if(!navigator.mediaDevices)throw{name:'Missing'};s=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}catch(e){if(my===turn)off(e?.name==='NotAllowedError'?'I need the microphone. Allow it, then tap me again.':'I could not open the microphone. Tap to try again.');return}
- if(my!==turn||!live){s.getTracks().forEach(t=>t.stop());return}stream=s;try{await ctx.resume()}catch{}
+ let s;try{if(!navigator.mediaDevices)throw{name:'Missing'};s=await navigator.mediaDevices.getUserMedia({audio:deaf>1?true:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}catch(e){if(my===turn)off(e?.name==='NotAllowedError'?'I need the microphone. Allow it, then tap me again.':'I could not open the microphone. Tap to try again.');return}
+ if(my!==turn||!live){s.getTracks().forEach(t=>t.stop());return}stream=s;if(deaf||!ctx||ctx.state==='closed')engine();try{await Promise.race([ctx.resume(),nap(700)]);if(ctx.state!=='running'&&my===turn){engine();await Promise.race([ctx.resume(),nap(700)])}}catch{}
+ if(my!==turn||!live){s.getTracks().forEach(t=>t.stop());return}
  s.getAudioTracks()[0].onended=()=>{if(my===turn&&live)off('The microphone closed. Tap to carry on.')};
  const rate=ctx.sampleRate;srcNode=ctx.createMediaStreamSource(s);node=ctx.createScriptProcessor(4096,1,1);const pre=[],take=[];let floor=.006,on=false,quiet=0,loud=0,hot=0,began=performance.now(),ms=4096/rate*1000,warm=0;
- node.onaudioprocess=e=>{if(my!==turn)return;const d=new Float32Array(e.inputBuffer.getChannelData(0));let sum=0;for(const x of d)sum+=x*x;const r=Math.sqrt(sum/d.length);level=level*.5+r*.5;
+ let alive=false;watch=setTimeout(()=>{if(my!==turn||!live||alive)return;if(++deaf<3)return listen('Waking the microphone, sir');deaf=0;off('No sound from the microphone. Close Jarvis fully, reopen him, then tap.')},2500);
+ node.onaudioprocess=e=>{if(my!==turn)return;const d=new Float32Array(e.inputBuffer.getChannelData(0));let sum=0;for(const x of d)sum+=x*x;const r=Math.sqrt(sum/d.length);if(r>0&&!alive){alive=true;deaf=0;if(mode==='Listening')set('Listening')}level=level*.5+r*.5;
   if(++warm<3){floor=Math.min(.02,Math.max(.003,r));return}
   const gate=Math.max(.011,floor*2.8);
   if(!on){floor=r<floor?floor*.7+r*.3:floor*.97+Math.min(r,.03)*.03;pre.push(d);if(pre.length>6)pre.shift();hot=r>gate?hot+1:0;if(hot>=2){on=true;take.push(...pre);loud=hot;set('Listening','I hear you, sir')}else if(performance.now()-began>240000)off('I have stopped listening. Tap me when you need me.');return}
@@ -153,7 +157,7 @@ function ring(t){t.rang=true;if(ctx){const o=ctx.createOscillator(),g=ctx.create
 /* ---- one tap starts the conversation ---- */
 let lock=null;const awake=async()=>{try{lock=await navigator.wakeLock?.request('screen')}catch{}};
 function off(note){live=false;turn++;net?.abort();closeMic();hush();lock?.release?.().catch(()=>{});lock=null;set('Ready',note)}
-async function start(){live=true;const my=++turn;bless();$('act').replaceChildren();ctx??=new(window.AudioContext||window.webkitAudioContext)();ctx.resume().catch(()=>{});awake();await say(KEEP,my);if(my===turn)listen()}
+async function start(){live=true;const my=++turn;bless();$('act').replaceChildren();deaf=0;engine();ctx.resume().catch(()=>{});awake();await say(KEEP,my);if(my===turn)listen()}
 $('orb').onclick=()=>{if(!key)return ask();if(!live)return start();if(mode==='Speaking'||mode==='Thinking'){turn++;net?.abort();hush();return listen()}off()};
 document.addEventListener('visibilitychange',()=>{if(document.hidden){if(live)off();return}if(away&&Date.now()-away<600000&&key){away=0;live=true;awake();$('act').replaceChildren();listen('Welcome back, sir')}away=0});
 $('fresh').onclick=()=>{talk=[];store.set('talk',talk);off();$('src').replaceChildren();show('A clean slate, sir.')};
